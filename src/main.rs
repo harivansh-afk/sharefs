@@ -1,5 +1,4 @@
 mod args;
-mod auth;
 mod control;
 mod http_logger;
 mod http_utils;

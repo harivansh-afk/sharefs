@@ -21,8 +21,6 @@ import { setupShares } from "./shares.js";
  * @property {boolean} allow_share
  * @property {boolean} allow_search
  * @property {boolean} allow_archive
- * @property {boolean} auth
- * @property {string} user
  * @property {boolean} dir_exists
  * @property {string} editable
  */
@@ -88,18 +86,6 @@ let $emptyFolder;
  */
 let $editor;
 let editorDirty = false;
-/**
- * @type Element
- */
-let $loginBtn;
-/**
- * @type Element
- */
-let $logoutBtn;
-/**
- * @type Element
- */
-let $userName;
 
 // manage unload event to prevent leaving with uploads in progress
 const beforeUnloadHandler = (event) => {
@@ -131,9 +117,6 @@ async function ready() {
   $uploadersTable = document.querySelector(".uploaders-table");
   $emptyFolder = document.querySelector(".empty-folder");
   $editor = document.querySelector(".editor");
-  $loginBtn = document.querySelector(".login-btn");
-  $logoutBtn = document.querySelector(".logout-btn");
-  $userName = document.querySelector(".user-name");
 
   window.addEventListener('beforeunload', beforeUnloadHandler);
 
@@ -154,7 +137,6 @@ async function ready() {
   } else if (DATA.kind === "Shares") {
     document.title = "Shares - sharefs";
     document.querySelector(".shares-page").classList.remove("hidden");
-    await setupAuth();
     await setupShares(DATA);
   } else if (DATA.kind === "Edit") {
     document.title = `Edit ${DATA.href} - sharefs`;
@@ -301,8 +283,6 @@ Uploader.globalIdx = 0;
 
 Uploader.runnings = 0;
 
-Uploader.auth = false;
-
 /**
  * @type Uploader[]
  */
@@ -314,14 +294,6 @@ Uploader.runQueue = async () => {
   if (Uploader.queues.length == 0) return;
   Uploader.runnings++;
   let uploader = Uploader.queues.shift();
-  if (!Uploader.auth) {
-    Uploader.auth = true;
-    try {
-      await checkAuth();
-    } catch {
-      Uploader.auth = false;
-    }
-  }
   uploader.ajax();
 }
 
@@ -374,10 +346,6 @@ async function setupIndexPage() {
   if (DATA.allow_upload) {
     setupDropzone();
     setupUploadFile();
-  }
-
-  if (DATA.auth) {
-    await setupAuth();
   }
 
   if (DATA.allow_search) {
@@ -578,22 +546,6 @@ function setupDropzone() {
   });
 }
 
-async function setupAuth() {
-  if (DATA.user) {
-    $logoutBtn.classList.remove("hidden");
-    $logoutBtn.addEventListener("click", logout);
-    $userName.textContent = DATA.user;
-  } else {
-    $loginBtn.classList.remove("hidden");
-    $loginBtn.addEventListener("click", async () => {
-      try {
-        await checkAuth("login");
-      } catch { }
-      location.reload();
-    });
-  }
-}
-
 function setupSearch() {
   const $searchbar = document.querySelector(".searchbar");
   $searchbar.classList.remove("hidden");
@@ -694,29 +646,6 @@ async function saveChange() {
   } finally {
     button.disabled = false;
   }
-}
-
-async function checkAuth(variant) {
-  if (!DATA.auth) return;
-  const qs = variant ? `?${variant}` : "";
-  const res = await fetch(baseUrl() + qs, {
-    method: "CHECKAUTH",
-  });
-  await assertResOK(res);
-  $loginBtn.classList.add("hidden");
-  $logoutBtn.classList.remove("hidden");
-  $userName.textContent = await res.text();
-}
-
-function logout() {
-  if (!DATA.auth) return;
-  const url = baseUrl();
-  const xhr = new XMLHttpRequest();
-  xhr.open("LOGOUT", url, true, DATA.user);
-  xhr.onload = () => {
-    location.href = url;
-  }
-  xhr.send();
 }
 
 async function addFileEntries(entries, dirs) {

@@ -1,6 +1,5 @@
 #![allow(clippy::too_many_arguments)]
 
-use crate::auth::{www_authenticate, AccessPaths, AccessPerm};
 use crate::http_utils::{body_full, IncomingStream, LengthLimitedStream};
 use crate::noscript::{detect_noscript, generate_noscript_html};
 use crate::sharing::Sharing;
@@ -24,8 +23,8 @@ use hyper::body::Frame;
 use hyper::{
     body::Incoming,
     header::{
-        HeaderValue, AUTHORIZATION, CONNECTION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
-        CONTENT_TYPE, RANGE,
+        HeaderValue, CONNECTION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
+        RANGE,
     },
     Method, StatusCode, Uri,
 };
@@ -187,18 +186,6 @@ impl Server {
         let headers = req.headers();
         let method = req.method().clone();
 
-        if headers.get(AUTHORIZATION).is_some_and(|authorization| {
-            !crate::auth::matches_request_target(
-                authorization,
-                req.uri()
-                    .path_and_query()
-                    .map_or("/", |target| target.as_str()),
-            )
-        }) {
-            self.auth_reject(&mut res)?;
-            return Ok(res);
-        }
-
         let relative_path = match self.resolve_path(req_path) {
             Some(v) => v,
             None => {
@@ -241,8 +228,6 @@ impl Server {
                 .insert(CONNECTION, HeaderValue::from_static("close"));
         }
 
-        let authorization = headers.get(AUTHORIZATION);
-
         let query = req.uri().query().unwrap_or_default();
         let mut query_params: HashMap<String, String> = form_urlencoded::parse(query.as_bytes())
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -254,44 +239,8 @@ impl Server {
                 .await;
         }
 
-        let guard =
-            self.args
-                .auth
-                .guard(&relative_path, &method, authorization, is_microsoft_webdav);
-
-        let (user, access_paths) = match guard {
-            (None, None) => {
-                self.auth_reject(&mut res)?;
-                return Ok(res);
-            }
-            (Some(_), None) => {
-                status_forbid(&mut res);
-                return Ok(res);
-            }
-            (x, Some(y)) => (x, y),
-        };
-
         if detect_noscript(&user_agent) {
             query_params.insert("noscript".to_string(), String::new());
-        }
-
-        if method.as_str() == "CHECKAUTH" {
-            match user.clone() {
-                Some(user) => {
-                    *res.body_mut() = body_full(user);
-                }
-                None => {
-                    if has_query_flag(&query_params, "login") || !access_paths.perm().readwrite() {
-                        self.auth_reject(&mut res)?
-                    } else {
-                        *res.body_mut() = body_full("");
-                    }
-                }
-            }
-            return Ok(res);
-        } else if method.as_str() == "LOGOUT" {
-            self.auth_reject(&mut res)?;
-            return Ok(res);
         }
 
         let head_only = method == Method::HEAD;
@@ -349,93 +298,45 @@ impl Server {
                                     .await?;
                                 return Ok(res);
                             }
-                            self.handle_zip_dir(path, head_only, access_paths, &mut res)
-                                .await?;
+                            self.handle_zip_dir(path, head_only, &mut res).await?;
                         } else if allow_search && query_params.contains_key("q") {
-                            self.handle_search_dir(
-                                path,
-                                &query_params,
-                                head_only,
-                                user,
-                                access_paths,
-                                &mut res,
-                            )
-                            .await?;
+                            self.handle_search_dir(path, &query_params, head_only, &mut res)
+                                .await?;
                         } else {
                             self.handle_render_index(
                                 path,
                                 &query_params,
                                 headers,
                                 head_only,
-                                user,
-                                access_paths,
                                 &mut res,
                             )
                             .await?;
                         }
                     } else if render_index || render_spa {
-                        self.handle_render_index(
-                            path,
-                            &query_params,
-                            headers,
-                            head_only,
-                            user,
-                            access_paths,
-                            &mut res,
-                        )
-                        .await?;
+                        self.handle_render_index(path, &query_params, headers, head_only, &mut res)
+                            .await?;
                     } else if has_query_flag(&query_params, "zip") {
                         if !allow_archive {
                             status_not_found(&mut res);
                             return Ok(res);
                         }
-                        self.handle_zip_dir(path, head_only, access_paths, &mut res)
-                            .await?;
+                        self.handle_zip_dir(path, head_only, &mut res).await?;
                     } else if allow_search && query_params.contains_key("q") {
-                        self.handle_search_dir(
-                            path,
-                            &query_params,
-                            head_only,
-                            user,
-                            access_paths,
-                            &mut res,
-                        )
-                        .await?;
+                        self.handle_search_dir(path, &query_params, head_only, &mut res)
+                            .await?;
                     } else {
-                        self.handle_ls_dir(
-                            path,
-                            true,
-                            &query_params,
-                            head_only,
-                            user,
-                            access_paths,
-                            &mut res,
-                        )
-                        .await?;
+                        self.handle_ls_dir(path, true, &query_params, head_only, &mut res)
+                            .await?;
                     }
                 } else if is_file {
                     if has_query_flag(&query_params, "json") {
                         self.handle_file_json(path, head_only, &mut res).await?;
                     } else if has_query_flag(&query_params, "edit") {
-                        self.handle_edit_file(
-                            path,
-                            DataKind::Edit,
-                            head_only,
-                            access_paths.perm().readwrite(),
-                            user,
-                            &mut res,
-                        )
-                        .await?;
+                        self.handle_edit_file(path, DataKind::Edit, head_only, &mut res)
+                            .await?;
                     } else if has_query_flag(&query_params, "view") {
-                        self.handle_edit_file(
-                            path,
-                            DataKind::View,
-                            head_only,
-                            access_paths.perm().readwrite(),
-                            user,
-                            &mut res,
-                        )
-                        .await?;
+                        self.handle_edit_file(path, DataKind::View, head_only, &mut res)
+                            .await?;
                     } else if has_query_flag(&query_params, "hash") {
                         if self.args.allow_hash {
                             self.handle_hash_file(path, head_only, &mut res).await?;
@@ -450,16 +351,8 @@ impl Server {
                     self.handle_render_spa(path, &query_params, headers, head_only, &mut res)
                         .await?;
                 } else if allow_upload && req_path.ends_with('/') {
-                    self.handle_ls_dir(
-                        path,
-                        false,
-                        &query_params,
-                        head_only,
-                        user,
-                        access_paths,
-                        &mut res,
-                    )
-                    .await?;
+                    self.handle_ls_dir(path, false, &query_params, head_only, &mut res)
+                        .await?;
                 } else {
                     self.handle_not_found(&query_params, headers, head_only, &mut res)
                         .await?;
@@ -503,15 +396,7 @@ impl Server {
             method => match method.as_str() {
                 "PROPFIND" => {
                     if is_dir {
-                        let access_paths =
-                            if access_paths.perm().indexonly() && authorization.is_none() {
-                                // see https://github.com/sigoden/dufs/issues/229
-                                AccessPaths::new(AccessPerm::ReadOnly)
-                            } else {
-                                access_paths
-                            };
-                        self.handle_propfind_dir(path, headers, access_paths, &mut res)
-                            .await?;
+                        self.handle_propfind_dir(path, headers, &mut res).await?;
                     } else if is_file {
                         self.handle_propfind_file(path, &mut res).await?;
                     } else {
@@ -556,8 +441,7 @@ impl Server {
                 "LOCK" => {
                     // Fake lock
                     if is_file {
-                        let has_auth = authorization.is_some();
-                        self.handle_lock(req_path, has_auth, &mut res).await?;
+                        self.handle_lock(req_path, &mut res).await?;
                     } else {
                         status_not_found(&mut res);
                     }
@@ -627,13 +511,11 @@ impl Server {
         exist: bool,
         query_params: &HashMap<String, String>,
         head_only: bool,
-        user: Option<String>,
-        access_paths: AccessPaths,
         res: &mut Response,
     ) -> Result<()> {
         let mut paths = vec![];
         if !head_only && exist {
-            paths = match self.list_dir(path, path, access_paths.clone()).await {
+            paths = match self.list_dir(path, path).await {
                 Ok(paths) => paths,
                 Err(_) => {
                     status_forbid(res);
@@ -641,16 +523,7 @@ impl Server {
                 }
             }
         };
-        self.send_index(
-            path,
-            paths,
-            exist,
-            query_params,
-            head_only,
-            user,
-            access_paths,
-            res,
-        )
+        self.send_index(path, paths, exist, query_params, head_only, res)
     }
 
     async fn handle_search_dir(
@@ -658,8 +531,6 @@ impl Server {
         path: &Path,
         query_params: &HashMap<String, String>,
         head_only: bool,
-        user: Option<String>,
-        access_paths: AccessPaths,
         res: &mut Response,
     ) -> Result<()> {
         let mut paths: Vec<PathItem> = vec![];
@@ -669,7 +540,7 @@ impl Server {
             .to_lowercase();
         if search.is_empty() {
             return self
-                .handle_ls_dir(path, true, query_params, head_only, user, access_paths, res)
+                .handle_ls_dir(path, true, query_params, head_only, res)
                 .await;
         }
 
@@ -679,7 +550,6 @@ impl Server {
             let search = search.clone();
 
             let search_paths = tokio::spawn(collect_dir_entries(
-                access_paths.clone(),
                 self.running.clone(),
                 path_buf,
                 hidden,
@@ -695,25 +565,10 @@ impl Server {
                 }
             }
         }
-        self.send_index(
-            path,
-            paths,
-            true,
-            query_params,
-            head_only,
-            user,
-            access_paths,
-            res,
-        )
+        self.send_index(path, paths, true, query_params, head_only, res)
     }
 
-    async fn handle_zip_dir(
-        &self,
-        path: &Path,
-        head_only: bool,
-        access_paths: AccessPaths,
-        res: &mut Response,
-    ) -> Result<()> {
+    async fn handle_zip_dir(&self, path: &Path, head_only: bool, res: &mut Response) -> Result<()> {
         let (mut writer, reader) = tokio::io::duplex(BUF_SIZE);
         let filename = try_get_file_name(path)?;
         set_content_disposition(res, false, &format!("{filename}.zip"))?;
@@ -732,7 +587,6 @@ impl Server {
             if let Err(e) = zip_dir(
                 &mut writer,
                 &path,
-                access_paths,
                 &hidden,
                 compression,
                 follow_symlinks,
@@ -761,8 +615,6 @@ impl Server {
         query_params: &HashMap<String, String>,
         headers: &HeaderMap<HeaderValue>,
         head_only: bool,
-        user: Option<String>,
-        access_paths: AccessPaths,
         res: &mut Response,
     ) -> Result<()> {
         let index_path = path.join(INDEX_NAME);
@@ -775,7 +627,7 @@ impl Server {
             self.handle_send_file(&index_path, headers, head_only, res)
                 .await?;
         } else if self.args.render_try_index {
-            self.handle_ls_dir(path, true, query_params, head_only, user, access_paths, res)
+            self.handle_ls_dir(path, true, query_params, head_only, res)
                 .await?;
         } else {
             self.handle_not_found(query_params, headers, head_only, res)
@@ -1130,18 +982,6 @@ impl Server {
             status_not_found(&mut res);
             return Ok(res);
         };
-        let (owner, paths) =
-            self.args
-                .auth
-                .guard("/", req.method(), req.headers().get(AUTHORIZATION), false);
-        let Some(owner) = owner else {
-            self.auth_reject(&mut res)?;
-            return Ok(res);
-        };
-        if !paths.is_some_and(|paths| paths.perm().readwrite()) {
-            status_forbid(&mut res);
-            return Ok(res);
-        }
         if !matches!(*req.method(), Method::GET | Method::HEAD) {
             *res.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
             res.headers_mut()
@@ -1155,7 +995,7 @@ impl Server {
             );
             let data = serde_json::json!({
                 "kind": "Shares", "href": "/", "uri_prefix": self.args.uri_prefix,
-                "auth": true, "user": owner, "allow_share_list": true,
+                "allow_share_list": true,
             });
             self.html
                 .replace(
@@ -1172,12 +1012,11 @@ impl Server {
                 return Ok(res);
             };
             let sharing = sharing.clone();
-            let mut links = tokio::task::spawn_blocking(move || {
+            let links = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 sharing.list(crate::utils::unix_now().as_secs())
             })
             .await??;
-            links.retain(|link| self.args.auth.can_read(&owner, &link.path));
             res.headers_mut()
                 .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             serde_json::to_string(&links)?
@@ -1205,18 +1044,6 @@ impl Server {
             return Ok(res);
         };
 
-        let (owner, paths) =
-            self.args
-                .auth
-                .guard("/", req.method(), req.headers().get(AUTHORIZATION), false);
-        let Some(owner) = owner else {
-            self.auth_reject(&mut res)?;
-            return Ok(res);
-        };
-        if !paths.is_some_and(|paths| paths.perm().readwrite()) {
-            status_forbid(&mut res);
-            return Ok(res);
-        }
         if !matches!(*req.method(), Method::POST | Method::DELETE) {
             *res.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
             res.headers_mut()
@@ -1285,15 +1112,6 @@ impl Server {
             status_bad_request(&mut res, "Invalid share request");
             return Ok(res);
         };
-        let path = match &request {
-            ShareMutation::Create(request) => &request.path,
-            ShareMutation::Revoke(request) => &request.path,
-        };
-        if !self.args.auth.can_read(&owner, path) {
-            status_forbid(&mut res);
-            return Ok(res);
-        }
-
         let sharing = sharing.clone();
         let result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -1388,8 +1206,6 @@ impl Server {
         path: &Path,
         kind: DataKind,
         head_only: bool,
-        readwrite: bool,
-        user: Option<String>,
         res: &mut Response,
     ) -> Result<()> {
         let (file, meta) = tokio::join!(fs::File::open(path), fs::metadata(path),);
@@ -1407,21 +1223,13 @@ impl Server {
             kind,
             uri_prefix: self.args.uri_prefix.clone(),
             allow_upload: self.args.allow_upload,
-            allow_edit: self.args.allow_edit && readwrite,
-            allow_rename: self.args.allow_rename && readwrite,
+            allow_edit: self.args.allow_edit,
+            allow_rename: self.args.allow_rename,
             allow_share_list: self
                 .sharing
                 .as_ref()
-                .is_some_and(|sharing| sharing.has_index())
-                && user
-                    .as_deref()
-                    .is_some_and(|user| self.args.auth.is_owner(user)),
-            allow_share: self.sharing.is_some()
-                && user
-                    .as_deref()
-                    .is_some_and(|user| self.args.auth.is_owner(user)),
-            auth: self.args.auth.has_users(),
-            user,
+                .is_some_and(|sharing| sharing.has_index()),
+            allow_share: self.sharing.is_some(),
             editable,
         };
         res.headers_mut()
@@ -1467,7 +1275,6 @@ impl Server {
         &self,
         path: &Path,
         headers: &HeaderMap<HeaderValue>,
-        access_paths: AccessPaths,
         res: &mut Response,
     ) -> Result<()> {
         let depth: u32 = match headers.get("depth") {
@@ -1486,10 +1293,7 @@ impl Server {
             None => vec![],
         };
         if depth == 1 {
-            match self
-                .list_dir(path, &self.args.serve_path, access_paths)
-                .await
-            {
+            match self.list_dir(path, &self.args.serve_path).await {
                 Ok(child) => paths.extend(child),
                 Err(_) => {
                     status_forbid(res);
@@ -1590,12 +1394,8 @@ impl Server {
         Ok(())
     }
 
-    async fn handle_lock(&self, req_path: &str, auth: bool, res: &mut Response) -> Result<()> {
-        let token = if auth {
-            format!("opaquelocktoken:{}", Uuid::new_v4())
-        } else {
-            Utc::now().timestamp().to_string()
-        };
+    async fn handle_lock(&self, req_path: &str, res: &mut Response) -> Result<()> {
+        let token = Utc::now().timestamp().to_string();
 
         res.headers_mut().insert(
             "content-type",
@@ -1637,8 +1437,6 @@ impl Server {
         exist: bool,
         query_params: &HashMap<String, String>,
         head_only: bool,
-        user: Option<String>,
-        access_paths: AccessPaths,
         res: &mut Response,
     ) -> Result<()> {
         if let Some(sort) = query_params.get("sort") {
@@ -1686,30 +1484,21 @@ impl Server {
             "/{}",
             normalize_path(path.strip_prefix(&self.args.serve_path)?)
         );
-        let readwrite = access_paths.perm().readwrite();
         let data = IndexData {
             kind: DataKind::Index,
             href,
             uri_prefix: self.args.uri_prefix.clone(),
-            allow_upload: self.args.allow_upload && readwrite,
-            allow_edit: self.args.allow_edit && readwrite,
-            allow_rename: self.args.allow_rename && readwrite,
+            allow_upload: self.args.allow_upload,
+            allow_edit: self.args.allow_edit,
+            allow_rename: self.args.allow_rename,
             allow_share_list: self
                 .sharing
                 .as_ref()
-                .is_some_and(|sharing| sharing.has_index())
-                && user
-                    .as_deref()
-                    .is_some_and(|user| self.args.auth.is_owner(user)),
-            allow_share: self.sharing.is_some()
-                && user
-                    .as_deref()
-                    .is_some_and(|user| self.args.auth.is_owner(user)),
+                .is_some_and(|sharing| sharing.has_index()),
+            allow_share: self.sharing.is_some(),
             allow_search: self.args.allow_search,
             allow_archive: self.args.allow_archive,
             dir_exists: exist,
-            auth: self.args.auth.has_users(),
-            user,
             paths,
         };
         let output = if has_query_flag(query_params, "json") {
@@ -1747,14 +1536,6 @@ impl Server {
         Ok(())
     }
 
-    fn auth_reject(&self, res: &mut Response) -> Result<()> {
-        set_webdav_headers(res);
-
-        www_authenticate(res, &self.args)?;
-        *res.status_mut() = StatusCode::UNAUTHORIZED;
-        Ok(())
-    }
-
     async fn guard_root_contained(&self, path: &Path) -> bool {
         if self.args.allow_symlink {
             return false;
@@ -1788,20 +1569,6 @@ impl Server {
             Some(dest) => dest,
             None => {
                 status_bad_request(res, "Invalid Destination");
-                return None;
-            }
-        };
-
-        let authorization = headers.get(AUTHORIZATION);
-        let guard = self
-            .args
-            .auth
-            .guard(&dest_path, req.method(), authorization, false);
-
-        match guard {
-            (_, Some(_)) => {}
-            _ => {
-                status_forbid(res);
                 return None;
             }
         };
@@ -1866,24 +1633,12 @@ impl Server {
         Some(self.args.serve_path.join(path))
     }
 
-    async fn list_dir(
-        &self,
-        entry_path: &Path,
-        base_path: &Path,
-        access_paths: AccessPaths,
-    ) -> Result<Vec<PathItem>> {
+    async fn list_dir(&self, entry_path: &Path, base_path: &Path) -> Result<Vec<PathItem>> {
         let mut paths: Vec<PathItem> = vec![];
-        if access_paths.perm().indexonly() {
-            for name in access_paths.child_names() {
-                let entry_path = entry_path.join(name);
-                self.add_pathitem(&mut paths, base_path, &entry_path).await;
-            }
-        } else {
-            let mut rd = fs::read_dir(entry_path).await?;
-            while let Ok(Some(entry)) = rd.next_entry().await {
-                let entry_path = entry.path();
-                self.add_pathitem(&mut paths, base_path, &entry_path).await;
-            }
+        let mut rd = fs::read_dir(entry_path).await?;
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let entry_path = entry.path();
+            self.add_pathitem(&mut paths, base_path, &entry_path).await;
         }
         Ok(paths)
     }
@@ -1984,8 +1739,6 @@ pub struct IndexData {
     pub allow_search: bool,
     pub allow_archive: bool,
     pub dir_exists: bool,
-    pub auth: bool,
-    pub user: Option<String>,
     pub paths: Vec<PathItem>,
 }
 
@@ -2114,8 +1867,6 @@ struct EditData {
     allow_rename: bool,
     allow_share: bool,
     allow_share_list: bool,
-    auth: bool,
-    user: Option<String>,
     editable: bool,
 }
 
@@ -2179,7 +1930,6 @@ fn res_multistatus(res: &mut Response, content: &str) {
 async fn zip_dir<W: AsyncWrite + Unpin>(
     writer: &mut W,
     dir: &Path,
-    access_paths: AccessPaths,
     hidden: &[String],
     compression: CompressionLevel,
     follow_symlinks: bool,
@@ -2188,7 +1938,6 @@ async fn zip_dir<W: AsyncWrite + Unpin>(
 ) -> Result<()> {
     let hidden = Arc::new(hidden.to_vec());
     let zip_paths = tokio::task::spawn(collect_dir_entries(
-        access_paths,
         running,
         dir.to_path_buf(),
         hidden,
@@ -2287,7 +2036,7 @@ fn is_hidden(hidden: &[String], file_name: &str, is_dir: bool) -> bool {
 fn set_webdav_headers(res: &mut Response) {
     res.headers_mut().insert(
         "Allow",
-        HeaderValue::from_static("GET,HEAD,PUT,OPTIONS,PATCH,PROPFIND,COPY,MOVE,CHECKAUTH,LOGOUT"),
+        HeaderValue::from_static("GET,HEAD,PUT,OPTIONS,PATCH,PROPFIND,COPY,MOVE"),
     );
     res.headers_mut()
         .insert("DAV", HeaderValue::from_static("1, 2, 3"));
@@ -2359,7 +2108,6 @@ fn has_query_flag(query_params: &HashMap<String, String>, name: &str) -> bool {
 }
 
 async fn collect_dir_entries<F>(
-    access_paths: AccessPaths,
     running: Arc<AtomicBool>,
     path: PathBuf,
     hidden: Arc<Vec<String>>,
@@ -2371,47 +2119,45 @@ where
     F: Fn(&DirEntry) -> bool,
 {
     let mut paths: Vec<PathBuf> = vec![];
-    for dir in access_paths.entry_paths(&path) {
-        let mut it = WalkDir::new(&dir).follow_links(true).into_iter();
-        it.next();
-        while let Some(entry) = it.next() {
-            if !running.load(atomic::Ordering::SeqCst) {
-                break;
-            }
-            let entry = match entry {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let entry_path = entry.path();
-            let base_name = get_file_name(entry_path);
-            let is_dir = entry.file_type().is_dir();
-            if is_hidden(&hidden, base_name, is_dir) {
-                if is_dir {
-                    it.skip_current_dir();
-                }
-                continue;
-            }
-
-            if !follow_symlinks
-                && !fs::canonicalize(entry_path)
-                    .await
-                    .ok()
-                    .map(|v| v.starts_with(&serve_path))
-                    .unwrap_or_default()
-            {
-                // We walked outside the server's root. This could only have
-                // happened if we followed a symlink, and hence we only allow it
-                // if allow_symlink is enabled, otherwise we skip this entry.
-                if is_dir {
-                    it.skip_current_dir();
-                }
-                continue;
-            }
-            if !include_entry(&entry) {
-                continue;
-            }
-            paths.push(entry_path.to_path_buf());
+    let mut it = WalkDir::new(&path).follow_links(true).into_iter();
+    it.next();
+    while let Some(entry) = it.next() {
+        if !running.load(atomic::Ordering::SeqCst) {
+            break;
         }
+        let entry = match entry {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let entry_path = entry.path();
+        let base_name = get_file_name(entry_path);
+        let is_dir = entry.file_type().is_dir();
+        if is_hidden(&hidden, base_name, is_dir) {
+            if is_dir {
+                it.skip_current_dir();
+            }
+            continue;
+        }
+
+        if !follow_symlinks
+            && !fs::canonicalize(entry_path)
+                .await
+                .ok()
+                .map(|v| v.starts_with(&serve_path))
+                .unwrap_or_default()
+        {
+            // We walked outside the server's root. This could only have
+            // happened if we followed a symlink, and hence we only allow it
+            // if allow_symlink is enabled, otherwise we skip this entry.
+            if is_dir {
+                it.skip_current_dir();
+            }
+            continue;
+        }
+        if !include_entry(&entry) {
+            continue;
+        }
+        paths.push(entry_path.to_path_buf());
     }
     paths
 }

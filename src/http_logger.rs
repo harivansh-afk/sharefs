@@ -6,7 +6,7 @@ use std::{
 
 use chrono::{Local, SecondsFormat};
 
-use crate::{auth::get_auth_user, server::Request, utils::decode_uri};
+use crate::{server::Request, utils::decode_uri};
 
 pub const DEFAULT_LOG_FORMAT: &str =
     r#"$time_iso8601 $log_level - $remote_addr "$request" $status"#;
@@ -46,13 +46,6 @@ impl HttpLogger {
                             .or_insert_with(|| req.method().to_string());
                         data.entry("request_uri".to_string())
                             .or_insert_with(|| decoded_uri);
-                    }
-                    "remote_user" => {
-                        if let Some(user) =
-                            req.headers().get("authorization").and_then(get_auth_user)
-                        {
-                            data.insert(name.to_string(), user);
-                        }
                     }
                     _ => {}
                 },

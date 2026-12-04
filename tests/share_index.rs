@@ -1,4 +1,3 @@
-mod digest_auth_util;
 mod fixtures;
 
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
@@ -34,8 +33,6 @@ fn start(state: &assert_fs::TempDir) -> Result<TestServer, Error> {
             "https://files.example",
             "--path-prefix",
             "files",
-            "--auth",
-            "owner:secret@/:rw|reader:secret@/",
         ],
     )
 }
@@ -45,14 +42,14 @@ fn create(server: &TestServer, path: &str) -> Result<Value, Error> {
         .post(server.url().join(CREATE)?)
         .header("Content-Type", "application/json")
         .body(json!({"path":path}).to_string());
-    let response = digest_auth_util::send_with_digest_auth(request, "owner", "secret")?;
+    let response = request.send()?;
     assert_eq!(response.status(), 201);
     Ok(serde_json::from_str(&response.text()?)?)
 }
 
 fn list(server: &TestServer) -> Result<Value, Error> {
     let request = Client::new().get(server.url().join(INDEX)?);
-    let response = digest_auth_util::send_with_digest_auth(request, "owner", "secret")?;
+    let response = request.send()?;
     assert_eq!(response.status(), 200);
     assert_eq!(response.headers()["cache-control"], "private, no-store");
     Ok(serde_json::from_str(&response.text()?)?)
@@ -65,37 +62,11 @@ fn page_and_index_are_private_and_support_a_path_prefix() -> Result<(), Error> {
     let client = Client::new();
     for path in [INDEX, PAGE] {
         let url = server.url().join(path)?;
-        assert_eq!(client.get(url.clone()).send()?.status(), 401);
-        assert_eq!(
-            client
-                .get(url.clone())
-                .basic_auth("reader", Some("secret"))
-                .send()?
-                .status(),
-            403
-        );
-        assert_eq!(
-            client
-                .post(url.clone())
-                .basic_auth("owner", Some("secret"))
-                .send()?
-                .status(),
-            405
-        );
-        assert_eq!(
-            client
-                .head(url)
-                .basic_auth("owner", Some("secret"))
-                .send()?
-                .status(),
-            200
-        );
+        assert_eq!(client.post(url.clone()).send()?.status(), 405);
+        assert_eq!(client.head(url).send()?.status(), 200);
     }
     assert_eq!(list(&server)?, json!([]));
-    let page = client
-        .get(server.url().join(PAGE)?)
-        .basic_auth("owner", Some("secret"))
-        .send()?;
+    let page = client.get(server.url().join(PAGE)?).send()?;
     assert_eq!(page.headers()["cache-control"], "private, no-store");
     assert!(page.text()?.contains(&format!(
         "/files/__sharefs_v{}__/index.js",
@@ -106,10 +77,6 @@ fn page_and_index_are_private_and_support_a_path_prefix() -> Result<(), Error> {
     assert_eq!(listed[0]["path"], "/😀.bin");
     assert_eq!(listed[0]["url"], link["url"]);
     assert_eq!(listed[0]["expires_at"], link["expires_at"]);
-    let token_url = reqwest::Url::parse(link["url"].as_str().unwrap())?;
-    let mut index_url = server.url().join(INDEX)?;
-    index_url.set_query(token_url.query());
-    assert_eq!(client.get(index_url).send()?.status(), 401);
     Ok(())
 }
 
@@ -169,7 +136,6 @@ fn index_write_failure_does_not_report_a_created_link() -> Result<(), Error> {
     fs::write(state.join("shares"), "not a directory")?;
     let response = Client::new()
         .post(server.url().join(CREATE)?)
-        .basic_auth("owner", Some("secret"))
         .header("Content-Type", "application/json")
         .body(json!({"path":"/test.txt"}).to_string())
         .send()?;
@@ -203,9 +169,7 @@ fn revoke(
         .delete(server.url().join(CREATE)?)
         .header("Content-Type", "application/json")
         .body(json!({"path":path,"token":token}).to_string());
-    Ok(digest_auth_util::send_with_digest_auth(
-        request, "owner", "secret",
-    )?)
+    Ok(request.send()?)
 }
 
 #[test]
@@ -267,8 +231,7 @@ fn deactivation_survives_restart_without_removing_the_file_or_other_links() -> R
 }
 
 #[test]
-fn deactivation_requires_owner_credentials_same_origin_and_a_valid_bound_token() -> Result<(), Error>
-{
+fn deactivation_requires_same_origin_and_a_valid_bound_token() -> Result<(), Error> {
     let state = state()?;
     let server = start(&state)?;
     let link = create(&server, "/test.txt")?;
@@ -278,27 +241,7 @@ fn deactivation_requires_owner_credentials_same_origin_and_a_valid_bound_token()
     let body = json!({"path":"/test.txt","token":token}).to_string();
     assert_eq!(
         client
-            .delete(url.clone())
-            .header("Content-Type", "application/json")
-            .body(body.clone())
-            .send()?
-            .status(),
-        401
-    );
-    assert_eq!(
-        client
-            .delete(url.clone())
-            .basic_auth("reader", Some("secret"))
-            .header("Content-Type", "application/json")
-            .body(body.clone())
-            .send()?
-            .status(),
-        403
-    );
-    assert_eq!(
-        client
-            .delete(url.clone())
-            .basic_auth("owner", Some("secret"))
+            .delete(url)
             .header("Origin", "https://elsewhere.example")
             .header("Content-Type", "application/json")
             .body(body)
