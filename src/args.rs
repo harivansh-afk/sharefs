@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use async_deflate_zip::CompressionLevel;
-use clap::builder::{PossibleValue, PossibleValuesParser};
+use clap::builder::PossibleValue;
 use clap::{value_parser, Arg, ArgAction, ArgMatches, Command, ValueEnum};
 use clap_complete::{generate, Generator, Shell};
 use serde::{Deserialize, Deserializer};
@@ -9,9 +9,8 @@ use std::env;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use crate::auth::AccessControl;
 use crate::http_logger::HttpLogger;
-use crate::utils::{encode_uri, is_ipv6_available};
+use crate::utils::encode_uri;
 
 pub fn build_cli() -> Command {
     let app = Command::new(env!("CARGO_CRATE_NAME"))
@@ -120,27 +119,6 @@ pub fn build_cli() -> Command {
                 .action(ArgAction::Append)
                 .value_delimiter(',')
                 .help("Hide paths from directory listings, e.g. tmp,*.log,*.lock")
-                .value_name("value"),
-        )
-        .arg(
-            Arg::new("auth")
-                .env("SHAREFS_AUTH")
-				.hide_env(true)
-                .short('a')
-                .long("auth")
-                .help("Add auth roles, e.g. user:pass@/dir1:rw,/dir2")
-                .action(ArgAction::Append)
-                .value_name("rules"),
-        )
-        .arg(
-            Arg::new("auth-method")
-                .hide(true)
-                .env("SHAREFS_AUTH_METHOD")
-				.hide_env(true)
-                .long("auth-method")
-                .help("Select auth method")
-                .value_parser(PossibleValuesParser::new(["basic", "digest"]))
-                .default_value("digest")
                 .value_name("value"),
         )
         .arg(
@@ -339,8 +317,6 @@ pub struct Args {
     pub uri_prefix: String,
     #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub hidden: Vec<String>,
-    #[serde(deserialize_with = "deserialize_access_control")]
-    pub auth: AccessControl,
     pub allow_all: bool,
     pub allow_upload: bool,
     pub allow_edit: bool,
@@ -441,11 +417,6 @@ impl Args {
 
         if !args.enable_cors {
             args.enable_cors = matches.get_flag("enable-cors");
-        }
-
-        if let Some(rules) = matches.get_many::<String>("auth") {
-            let rules: Vec<_> = rules.map(|v| v.as_str()).collect();
-            args.auth = AccessControl::new(&rules)?;
         }
 
         if !args.allow_all {
@@ -696,14 +667,6 @@ where
     deserializer.deserialize_any(StringOrVec)
 }
 
-fn deserialize_access_control<'de, D>(deserializer: D) -> Result<AccessControl, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let rules: Vec<&str> = Vec::deserialize(deserializer)?;
-    AccessControl::new(&rules).map_err(serde::de::Error::custom)
-}
-
 fn deserialize_log_http<'de, D>(deserializer: D) -> Result<HttpLogger, D::Error>
 where
     D: Deserializer<'de>,
@@ -717,12 +680,7 @@ fn default_serve_path() -> PathBuf {
 }
 
 fn default_addrs() -> Vec<BindAddr> {
-    let addrs = if is_ipv6_available() {
-        ["0.0.0.0", "::"].as_slice()
-    } else {
-        ["0.0.0.0"].as_slice()
-    };
-    BindAddr::parse_addrs(addrs).unwrap()
+    BindAddr::parse_addrs(&["127.0.0.1"]).unwrap()
 }
 
 fn default_port() -> u16 {

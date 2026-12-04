@@ -4,6 +4,4 @@ path-prefix: sharefs
 hidden:
   - dir3
   - test.txt
-auth: 
-  - user:pass@/:rw
 allow-upload: true

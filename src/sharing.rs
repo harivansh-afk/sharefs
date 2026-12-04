@@ -39,7 +39,6 @@ impl Sharing {
         };
 
         ensure!(cfg!(target_os = "linux"), "sharing requires Linux");
-        ensure!(args.auth.has_users(), "sharing requires an owner account");
         ensure!(
             !args.allow_symlink,
             "sharing requires filesystem containment"

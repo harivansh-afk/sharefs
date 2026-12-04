@@ -86,8 +86,6 @@ fn cli_prints_only_a_working_link_and_rejects_unserved_files(
         "https://files.example",
         "--control-socket",
         socket.to_str().unwrap(),
-        "--auth",
-        "owner:secret@/:rw",
     ];
     if mapped {
         args.extend(["--config", config.path().to_str().unwrap()]);

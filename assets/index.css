@@ -243,24 +243,10 @@ svg {
   gap: 0.5rem;
 }
 
-.login-btn {
-  cursor: pointer;
-}
-
 .save-btn {
   cursor: pointer;
   -webkit-user-select: none;
   user-select: none;
-}
-
-.logout-btn {
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-}
-
-.user-name {
-  padding-left: 3px;
 }
 
 .not-editable {

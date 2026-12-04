@@ -11,8 +11,6 @@ Symbol → upstream icon:
 - `copy` → `copy`
 - `check` → `check`
 - `save` → `floppy-disk`
-- `login` → `sign-in`
-- `logout` → `sign-out`
 - `open` → `arrow-square-out`
 - `trash` → `trash`
 - `folder` → `folder-simple`
